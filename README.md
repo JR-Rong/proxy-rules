@@ -17,22 +17,26 @@ mihomo/
   deploy-mihomo.sh        # 部署脚本
 ```
 
-## 一、关于「fallback」的两个概念
+## 一、关于「fallback」
 
-- **全局路由（Global Routing）**：只有「配置 / 代理 / 直连」三档，用来决定**是否**走代理，不是 fallback。
-- **Fallback（故障转移）**：是**策略组（Proxy Group）**的类型，在「代理分组」里把多个节点编成一个组，按顺序健康检查，前一个不可用时自动切到下一个。它决定**走哪个节点**。
+Shadowrocket macOS 版把 fallback 放在**两处**，容易混淆：
 
-因此要稳定 Google API，需要两步：
+1. **全局开关**：`Home → Global Routing → Enable Fallback`
+   - 文案："If the current server is unavailable, Shadowrocket will try to use another available server."
+   - 本机实测**已经开启**（2026-12-10）。它只在当前服务器不可用时，自动换到另一台可用服务器。
+2. **配置级策略组**（`[Proxy Group]` / mihomo `proxy-groups`）：把多个节点编成 fallback 组，按顺序健康检查。
 
-1. 规则层：把 Google 相关域名交给同一个策略组（本仓库的 `google-cloud-code.txt` + `ai-proxy.txt`）。
-2. 策略层：把该策略组（默认名 `PROXY`）改成 **Fallback** 类型，而不是 `url-test` / 轮询，并把 2~3 个稳定节点按优先级排好。
+因此要稳定 Google API：
 
-### 在 Shadowrocket 里设置 Fallback 组
+- 规则层：把 Google 域名交给同一策略（本仓库 `google-cloud-code.txt` + `ai-proxy.txt`）。
+- 节点层：**至少要有两台健康服务器**，全局 Fallback 才有意义；只有一台时开关等于形同虚设。
+- 不要在配置里用 `url-test` 频繁切节点：切换瞬间可能中断正在进行的 TLS 流。
 
-1. 打开 Shadowrocket →「代理」→ 找到名为 `PROXY` 的分组（或新建一个分组）。
-2. 类型选择 **Fallback**（故障转移）；注意不要选 url-test，url-test 会按延迟切换，切换瞬间可能中断正在进行的 TLS 流。
-3. 按优先级加入节点：第一个是最稳定的专线/独享 IP，其后是备用。组内节点越少、越稳定，抖动越小。
-4. 「全局路由」保持 **配置** 即可（无需改成代理）。
+### 检查步骤
+
+1. `Home → Global Routing`，确认 **Enable Fallback** 为开。
+2. 确认 `Data → Servers` 里至少有两台可用服务器（只有一台时请先补备用节点）。
+3. `Settings → Tunnel` 内可调 TUN，DNS 在配置的 `[General] dns-server` 中。
 
 ## 二、本次变更
 
