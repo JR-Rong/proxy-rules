@@ -1,0 +1,17 @@
+# NAME: GoogleCloudCode
+# AUTHOR: proxy-rules
+# UPDATED: 2026-12-10
+# FORMAT: Shadowrocket RULE-SET
+# Purpose: pin Antigravity / Cloud Code API traffic to the same stable egress.
+
+DOMAIN-SUFFIX,cloudcode-pa.googleapis.com
+DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com
+DOMAIN-SUFFIX,cloudcode.googleapis.com
+DOMAIN-SUFFIX,aicode.googleapis.com
+DOMAIN-SUFFIX,antigravity-pa.googleapis.com
+DOMAIN-SUFFIX,antigravity.google
+DOMAIN-SUFFIX,play.googleapis.com
+DOMAIN-SUFFIX,generativelanguage.googleapis.com
+DOMAIN-SUFFIX,aiplatform.googleapis.com
+DOMAIN-SUFFIX,oauth2.googleapis.com
+DOMAIN-SUFFIX,accounts.google.com
