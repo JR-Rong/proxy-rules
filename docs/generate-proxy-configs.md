@@ -19,7 +19,7 @@
 - **Batch 1（中转 / 韩国入口）**：韩国节点分享链接，每行一条。空行和 `#` 注释会被忽略。
 - **Batch 2（直连 / 美国节点）**：美国节点分享链接，每行一条。
 
-支持的协议：`vmess://`、`vless://`（含 Reality / TLS / WS / gRPC / xhttp / flow）、`hysteria2://`、`hy2://`、`trojan://`、`ss://`。
+支持的协议：`vmess://`、`vless://`（含 Reality / TLS / WS / gRPC / xhttp / flow）、`hysteria2://`、`hy2://`、`tuic://`、`anytls://`、`trojan://`、`ss://`。
 
 ### 交互式两步粘贴
 
@@ -55,7 +55,7 @@ python3 scripts/generate_proxy_configs.py \
 - Mihomo：美国节点保留原 UUID / 密码 / TLS / Reality / SNI，并设置 `dialer-proxy: 韩国中转入口`
 - Shadowrocket：在生成的 `shadowrocket.conf` 里用 `[Proxy Group]` 的 `relay` 链，顺序是先韩国入口、再美国落地
 
-如果美国节点是 `hy2` / Hysteria2（UDP），韩国入口也必须支持 UDP 转发。链式中转对 hy2 / Reality 可能不如端口转发稳定。命令行会打印这类警告。
+如果美国节点是 `hy2` / Hysteria2 或 `tuic`（UDP/QUIC），韩国入口也必须支持 UDP 转发。链式中转对 hy2 / TUIC / Reality 可能不如端口转发稳定。命令行会打印这类警告。
 
 ### 服务器端口转发（`--relay-mode realm`）
 
@@ -83,7 +83,7 @@ python3 scripts/generate_proxy_configs.py \
 realm -c realm-config.toml
 ```
 
-并在韩国机器防火墙 / 安全组放行对应监听端口。`config.toml` 已设置 `no_tcp = false`、`use_udp = true`，因此 hy2 等 UDP 协议也可以走这层转发。
+并在韩国机器防火墙 / 安全组放行对应监听端口。`config.toml` 已设置 `no_tcp = false`、`use_udp = true`，因此 hy2、TUIC 等 UDP 协议也可以走这层转发。
 
 ## 生成文件
 

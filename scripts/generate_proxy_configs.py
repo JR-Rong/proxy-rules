@@ -276,6 +276,97 @@ def parse_trojan(url, used):
     return proxy
 
 
+def optional_int(query, *keys):
+    raw = first(query, *keys)
+    if raw == "":
+        return None
+    return int(raw)
+
+
+def parse_tuic(url, used):
+    parsed = urllib.parse.urlparse(url)
+    query = urllib.parse.parse_qs(parsed.query)
+    name = unique_name(parsed.fragment, used, "tuic")
+    proxy = {
+        "name": name,
+        "origin_name": name,
+        "origin_uri": url,
+        "type": "tuic",
+        "server": parsed.hostname,
+        "port": parse_port(parsed),
+        "uuid": urllib.parse.unquote(parsed.username or ""),
+        "password": urllib.parse.unquote(parsed.password or ""),
+        "udp": True,
+    }
+    congestion = first(query, "congestion_control", "congestion-controller")
+    if congestion:
+        proxy["congestion-controller"] = congestion
+    relay = first(query, "udp_relay_mode", "udp-relay-mode")
+    if relay:
+        proxy["udp-relay-mode"] = relay
+    sni = first(query, "sni")
+    if sni:
+        proxy["sni"] = sni
+    alpn = split_csv(urllib.parse.unquote(first(query, "alpn")))
+    if alpn:
+        proxy["alpn"] = alpn
+    if truthy(first(query, "insecure", "allowInsecure", "allow_insecure")):
+        proxy["skip-cert-verify"] = True
+    if first(query, "disable_sni", "disable-sni") != "":
+        proxy["disable-sni"] = truthy(first(query, "disable_sni", "disable-sni"))
+    if first(query, "reduce_rtt", "reduce-rtt") != "":
+        proxy["reduce-rtt"] = truthy(first(query, "reduce_rtt", "reduce-rtt"))
+    fingerprint = first(query, "fp", "client-fingerprint", "fingerprint")
+    if fingerprint:
+        proxy["client-fingerprint"] = fingerprint
+    return proxy
+
+
+def parse_anytls(url, used):
+    parsed = urllib.parse.urlparse(url)
+    query = urllib.parse.parse_qs(parsed.query)
+    name = unique_name(parsed.fragment, used, "anytls")
+    if parsed.password is not None:
+        password = urllib.parse.unquote(parsed.password)
+    else:
+        password = urllib.parse.unquote(parsed.username or "")
+    if not password:
+        password = first(query, "password", "auth")
+    proxy = {
+        "name": name,
+        "origin_name": name,
+        "origin_uri": url,
+        "type": "anytls",
+        "server": parsed.hostname,
+        "port": parse_port(parsed),
+        "password": password,
+        "udp": True,
+    }
+    sni = first(query, "sni", "peer")
+    if sni:
+        proxy["sni"] = sni
+    alpn = split_csv(urllib.parse.unquote(first(query, "alpn")))
+    if alpn:
+        proxy["alpn"] = alpn
+    if truthy(first(query, "insecure", "allowInsecure", "allow_insecure")):
+        proxy["skip-cert-verify"] = True
+    fingerprint = first(query, "fp", "client-fingerprint", "fingerprint")
+    if fingerprint:
+        proxy["client-fingerprint"] = fingerprint
+    idle_check = optional_int(
+        query, "idle_session_check_interval", "idle-session-check-interval"
+    )
+    if idle_check is not None:
+        proxy["idle-session-check-interval"] = idle_check
+    idle_timeout = optional_int(query, "idle_session_timeout", "idle-session-timeout")
+    if idle_timeout is not None:
+        proxy["idle-session-timeout"] = idle_timeout
+    min_idle = optional_int(query, "min_idle_session", "min-idle-session")
+    if min_idle is not None:
+        proxy["min-idle-session"] = min_idle
+    return proxy
+
+
 def parse_ss(url, used):
     parsed = urllib.parse.urlparse(url)
     name = unique_name(parsed.fragment, used, "ss")
@@ -328,6 +419,8 @@ PARSERS = {
     "hy2": parse_hysteria2,
     "trojan": parse_trojan,
     "ss": parse_ss,
+    "tuic": parse_tuic,
+    "anytls": parse_anytls,
 }
 
 
@@ -455,7 +548,7 @@ def build_bundle(
             relayed_us.append(relayed)
             if is_udp_protocol(item):
                 warnings.append(
-                    f"US node {item['origin_name']} is hy2/{item['type']} (UDP). "
+                    f"US node {item['origin_name']} is {item['type']} (UDP/QUIC). "
                     "Client-side chain relay requires a UDP-capable Korea front node; "
                     "otherwise use --relay-mode realm."
                 )
@@ -805,6 +898,33 @@ def shadowrocket_proxy_line(proxy):
             parts.append(f"obfs={proxy['obfs']}")
         if proxy.get("obfs-password"):
             parts.append(f"obfsParam={proxy['obfs-password']}")
+        if proxy.get("skip-cert-verify"):
+            parts.append("allowInsecure=1")
+    elif proxy_type == "tuic":
+        parts = [
+            f"{name} = tuic, {server}, {port}",
+            f"user={proxy['uuid']}",
+            f"password={proxy['password']}",
+            "udp=1",
+        ]
+        if proxy.get("sni"):
+            parts.append(f"peer={proxy['sni']}")
+        if proxy.get("alpn"):
+            parts.append("alpn=" + ",".join(proxy["alpn"]))
+        if proxy.get("skip-cert-verify"):
+            parts.append("allowInsecure=1")
+    elif proxy_type == "anytls":
+        parts = [
+            f"{name} = anytls, {server}, {port}",
+            f"password={proxy['password']}",
+            "udp=1",
+        ]
+        if proxy.get("sni"):
+            parts.append(f"peer={proxy['sni']}")
+        if proxy.get("alpn"):
+            parts.append("alpn=" + ",".join(proxy["alpn"]))
+        if proxy.get("client-fingerprint"):
+            parts.append(f"fingerprint={proxy['client-fingerprint']}")
         if proxy.get("skip-cert-verify"):
             parts.append("allowInsecure=1")
     else:

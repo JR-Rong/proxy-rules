@@ -81,6 +81,33 @@ US_SS_LEGACY_PAYLOAD = base64.urlsafe_b64encode(
 ).decode().rstrip("=")
 US_SS_LEGACY = f"ss://{US_SS_LEGACY_PAYLOAD}#us-ss-legacy"
 
+KR_TUIC = (
+    "tuic://11111111-1111-1111-1111-111111111111:kr%20tuic%3Apass"
+    "@kr-tuic.example.com:10443"
+    "?congestion_control=bbr&alpn=h3&sni=kr-tuic.example.com"
+    "&udp_relay_mode=native&allow_insecure=0&disable_sni=0&reduce_rtt=1"
+    "#kr%20tuic"
+)
+US_TUIC = (
+    "tuic://22222222-2222-2222-2222-222222222222:us-tuic-secret"
+    "@us-tuic.example.com:10443"
+    "?congestion_control=bbr&alpn=h3&sni=us-tuic.example.com"
+    "&udp_relay_mode=native&allow_insecure=1&disable_sni=0&reduce_rtt=1"
+    "#us-tuic"
+)
+KR_ANYTLS = (
+    "anytls://kr%40anytls%3Asecret@kr-anytls.example.com:8443"
+    "?sni=kr-anytls.example.com&insecure=0&alpn=h2%2Chttp%2F1.1&fp=chrome"
+    "&idle_session_check_interval=30&idle_session_timeout=30&min_idle_session=1"
+    "#kr-anytls"
+)
+US_ANYTLS = (
+    "anytls://us-anytls-secret@us-anytls.example.com:8443"
+    "?sni=us-anytls.example.com&insecure=1&allowInsecure=1&alpn=h2%2Chttp%2F1.1"
+    "&fp=chrome&idle_session_check_interval=20&idle_session_timeout=40"
+    "&min_idle_session=0#us-anytls"
+)
+
 
 def write_lines(path: Path, lines: list[str]) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -165,6 +192,51 @@ class ParseShareLinkTests(unittest.TestCase):
         self.assertEqual(legacy["server"], "us-ss-legacy.example.com")
         self.assertEqual(legacy["port"], 8389)
         self.assertEqual(legacy["name"], "us-ss-legacy")
+
+    def test_parse_tuic_v5(self):
+        proxy = gen.parse_share_link(US_TUIC)
+        self.assertEqual(proxy["type"], "tuic")
+        self.assertEqual(proxy["name"], "us-tuic")
+        self.assertEqual(proxy["uuid"], "22222222-2222-2222-2222-222222222222")
+        self.assertEqual(proxy["password"], "us-tuic-secret")
+        self.assertEqual(proxy["server"], "us-tuic.example.com")
+        self.assertEqual(proxy["port"], 10443)
+        self.assertEqual(proxy["sni"], "us-tuic.example.com")
+        self.assertEqual(proxy["alpn"], ["h3"])
+        self.assertEqual(proxy["congestion-controller"], "bbr")
+        self.assertEqual(proxy["udp-relay-mode"], "native")
+        self.assertTrue(proxy["skip-cert-verify"])
+        self.assertFalse(proxy["disable-sni"])
+        self.assertTrue(proxy["reduce-rtt"])
+        self.assertTrue(proxy["udp"])
+
+        encoded = gen.parse_share_link(KR_TUIC)
+        self.assertEqual(encoded["name"], "kr tuic")
+        self.assertEqual(encoded["password"], "kr tuic:pass")
+        self.assertFalse(encoded.get("skip-cert-verify", False))
+
+    def test_parse_anytls(self):
+        proxy = gen.parse_share_link(US_ANYTLS)
+        self.assertEqual(proxy["type"], "anytls")
+        self.assertEqual(proxy["name"], "us-anytls")
+        self.assertEqual(proxy["password"], "us-anytls-secret")
+        self.assertEqual(proxy["server"], "us-anytls.example.com")
+        self.assertEqual(proxy["port"], 8443)
+        self.assertEqual(proxy["sni"], "us-anytls.example.com")
+        self.assertEqual(proxy["alpn"], ["h2", "http/1.1"])
+        self.assertEqual(proxy["client-fingerprint"], "chrome")
+        self.assertTrue(proxy["skip-cert-verify"])
+        self.assertEqual(proxy["idle-session-check-interval"], 20)
+        self.assertEqual(proxy["idle-session-timeout"], 40)
+        self.assertEqual(proxy["min-idle-session"], 0)
+        self.assertTrue(proxy["udp"])
+
+        encoded = gen.parse_share_link(KR_ANYTLS)
+        self.assertEqual(encoded["password"], "kr@anytls:secret")
+        self.assertEqual(encoded["sni"], "kr-anytls.example.com")
+        self.assertFalse(encoded.get("skip-cert-verify", False))
+        self.assertEqual(encoded["idle-session-check-interval"], 30)
+        self.assertEqual(encoded["min-idle-session"], 1)
 
     def test_load_batch_ignores_blank_and_comments(self):
         text = "\n".join(
@@ -466,6 +538,124 @@ class ShadowrocketRenderTests(unittest.TestCase):
         self.assertIn("kr-relay.example.com", conf)
         self.assertIn("10086", conf)
         self.assertNotIn("= relay, 韩国中转入口,", conf)
+
+
+class TuicAnytlsRelayTests(unittest.TestCase):
+    def setUp(self):
+        self.kr = gen.load_batch("\n".join([KR_TUIC, KR_ANYTLS, KR_HY2]))
+        self.us = gen.load_batch("\n".join([US_TUIC, US_ANYTLS, US_VLESS_REALITY]))
+        self.default_conf = (ROOT / "shadowrocket" / "default.conf").read_text(encoding="utf-8")
+
+    def _load_yaml(self, text: str):
+        if yaml is None:
+            self.skipTest("PyYAML is required for structured YAML assertions")
+        return yaml.safe_load(text)
+
+    def test_chain_tuic_anytls_dialer_and_udp_warning(self):
+        bundle = gen.build_bundle(self.kr, self.us, relay_mode="chain")
+        tuic = next(item for item in bundle["relayed_us"] if item["origin_name"] == "us-tuic")
+        anytls = next(item for item in bundle["relayed_us"] if item["origin_name"] == "us-anytls")
+        self.assertEqual(tuic["server"], "us-tuic.example.com")
+        self.assertEqual(tuic["uuid"], "22222222-2222-2222-2222-222222222222")
+        self.assertEqual(tuic["password"], "us-tuic-secret")
+        self.assertEqual(tuic["sni"], "us-tuic.example.com")
+        self.assertEqual(tuic["dialer-proxy"], "韩国中转入口")
+        self.assertEqual(anytls["password"], "us-anytls-secret")
+        self.assertEqual(anytls["sni"], "us-anytls.example.com")
+        self.assertEqual(anytls["client-fingerprint"], "chrome")
+        self.assertEqual(anytls["dialer-proxy"], "韩国中转入口")
+        warnings = "\n".join(bundle["warnings"])
+        self.assertIn("tuic", warnings.lower())
+        self.assertIn("UDP", warnings)
+
+        config = self._load_yaml(gen.render_mihomo_yaml(bundle))
+        mihomo_tuic = next(
+            proxy for proxy in config["proxies"] if proxy["name"] == "[韩国中转美国] us-tuic"
+        )
+        mihomo_anytls = next(
+            proxy for proxy in config["proxies"] if proxy["name"] == "[韩国中转美国] us-anytls"
+        )
+        self.assertEqual(mihomo_tuic["type"], "tuic")
+        self.assertEqual(mihomo_tuic["congestion-controller"], "bbr")
+        self.assertEqual(mihomo_tuic["udp-relay-mode"], "native")
+        self.assertEqual(mihomo_tuic["dialer-proxy"], "韩国中转入口")
+        self.assertEqual(mihomo_anytls["type"], "anytls")
+        self.assertEqual(mihomo_anytls["idle-session-check-interval"], 20)
+        self.assertEqual(mihomo_anytls["dialer-proxy"], "韩国中转入口")
+
+        conf = gen.render_shadowrocket_conf(bundle, self.default_conf)
+        self.assertIn("[直连韩国] kr tuic = tuic,", conf)
+        self.assertIn("[直连美国] us-anytls = anytls,", conf)
+        self.assertIn("[韩国中转美国] us-tuic = relay, 韩国中转入口, [直连美国] us-tuic", conf)
+
+        links = gen.render_share_links(bundle)
+        subscription = base64.b64decode(gen.render_base64_subscription(bundle).encode()).decode()
+        for blob in (links, subscription):
+            self.assertIn("tuic://", blob)
+            self.assertIn("anytls://", blob)
+            self.assertIn("%5B%E7%9B%B4%E8%BF%9E%E9%9F%A9%E5%9B%BD%5D", blob)
+            self.assertIn("%5B%E7%9B%B4%E8%BF%9E%E7%BE%8E%E5%9B%BD%5D", blob)
+
+    def test_realm_tuic_anytls_rewrite_and_toml(self):
+        bundle = gen.build_bundle(
+            self.kr,
+            self.us,
+            relay_mode="realm",
+            realm_host="kr-relay.example.com",
+            realm_port_start=10086,
+        )
+        tuic = next(item for item in bundle["relayed_us"] if item["origin_name"] == "us-tuic")
+        anytls = next(item for item in bundle["relayed_us"] if item["origin_name"] == "us-anytls")
+        self.assertEqual(tuic["server"], "kr-relay.example.com")
+        self.assertEqual(tuic["port"], 10086)
+        self.assertEqual(tuic["uuid"], "22222222-2222-2222-2222-222222222222")
+        self.assertEqual(tuic["password"], "us-tuic-secret")
+        self.assertEqual(tuic["sni"], "us-tuic.example.com")
+        self.assertNotIn("dialer-proxy", tuic)
+        self.assertEqual(anytls["server"], "kr-relay.example.com")
+        self.assertEqual(anytls["port"], 10087)
+        self.assertEqual(anytls["password"], "us-anytls-secret")
+        self.assertEqual(anytls["sni"], "us-anytls.example.com")
+        self.assertEqual(anytls["alpn"], ["h2", "http/1.1"])
+
+        toml = gen.render_realm_toml(bundle)
+        self.assertIn('remote = "us-tuic.example.com:10443"', toml)
+        self.assertIn('remote = "us-anytls.example.com:8443"', toml)
+        self.assertIn("use_udp = true", toml)
+
+        config = self._load_yaml(gen.render_mihomo_yaml(bundle))
+        mihomo_tuic = next(
+            proxy for proxy in config["proxies"] if proxy["name"] == "[韩国中转美国] us-tuic"
+        )
+        self.assertEqual(mihomo_tuic["server"], "kr-relay.example.com")
+        self.assertEqual(mihomo_tuic["port"], 10086)
+        self.assertEqual(mihomo_tuic["sni"], "us-tuic.example.com")
+        self.assertNotIn("dialer-proxy", mihomo_tuic)
+
+        links = gen.render_share_links(bundle)
+        subscription = base64.b64decode(gen.render_base64_subscription(bundle).encode()).decode()
+        relay_tuic = next(
+            line
+            for line in links.splitlines()
+            if line.startswith("tuic://") and "kr-relay.example.com:10086" in line
+        )
+        relay_anytls = next(
+            line
+            for line in links.splitlines()
+            if line.startswith("anytls://") and "kr-relay.example.com:10087" in line
+        )
+        self.assertIn("sni=us-tuic.example.com", relay_tuic)
+        self.assertIn("sni=us-anytls.example.com", relay_anytls)
+        self.assertIn("%5B%E9%9F%A9%E5%9B%BD%E4%B8%AD%E8%BD%AC%E7%BE%8E%E5%9B%BD%5D", relay_tuic)
+        self.assertIn(relay_tuic, subscription)
+        self.assertIn(relay_anytls, subscription)
+        self.assertIn("[直连韩国]", links)
+        self.assertIn("[直连美国]", links)
+        self.assertIn("[韩国中转美国]", links)
+
+        conf = gen.render_shadowrocket_conf(bundle, self.default_conf)
+        self.assertIn("[韩国中转美国] us-tuic = tuic, kr-relay.example.com, 10086", conf)
+        self.assertIn("[韩国中转美国] us-anytls = anytls, kr-relay.example.com, 10087", conf)
 
 
 class CliTests(unittest.TestCase):
