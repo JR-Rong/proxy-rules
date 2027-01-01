@@ -397,6 +397,7 @@ rules = [
     "IP-CIDR,2403:300::/32,DIRECT,no-resolve",
     "IP-CIDR,2A01:B740::/32,DIRECT,no-resolve",
     "RULE-SET,remote-cn-direct,DIRECT",
+    "RULE-SET,google-cloud-code,PROXY",
     "RULE-SET,ai-proxy,PROXY",
     "RULE-SET,social-media,PROXY",
     "RULE-SET,china,DIRECT",
@@ -475,6 +476,11 @@ config = {
             "type": "file",
             "behavior": "classical",
             "path": "./rules/remote-cn-direct.yaml",
+        },
+        "google-cloud-code": {
+            "type": "file",
+            "behavior": "classical",
+            "path": "./rules/google-cloud-code.yaml",
         },
         "ai-proxy": {
             "type": "file",

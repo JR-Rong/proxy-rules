@@ -1,0 +1,9 @@
+# Local generator output may contain proxy credentials. Never commit it.
+output/
+generated/
+*.local.txt
+kr-links.txt
+us-links.txt
+relay-links.txt
+direct-links.txt
+mihomo-proxy-urls.txt
