@@ -1,4 +1,6 @@
 # Local generator output may contain proxy credentials. Never commit it.
+__pycache__/
+*.pyc
 output/
 generated/
 *.local.txt
