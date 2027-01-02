@@ -16,14 +16,14 @@ mihomo/
   rules/*.yaml            # mihomo 对应规则集
   deploy-mihomo.sh        # 部署脚本
 scripts/
-  generate_proxy_configs.py  # 从韩国/美国分享链接生成三模式配置
+  generate_proxy_configs.py  # 从香港/首尔/美国分享链接生成五模式配置
 docs/
   generate-proxy-configs.md  # 生成脚本用法与导入说明
 ```
 
-## 生成三模式配置
+## 生成五模式配置
 
-把韩国入口节点和美国节点两批分享链接交给生成脚本，即可得到 Shadowrocket 与 Mihomo 的一键导入配置，覆盖 **直连韩国**、**韩国中转美国**、**直连美国**。
+把香港、首尔、美国三批分享链接交给生成脚本，即可得到 Shadowrocket 与 Mihomo 的一键导入配置，覆盖 **香港直连**、**首尔直连**、**香港中转美国**、**首尔中转美国**、**直连美国**。香港或首尔可以只提供其中一批。
 
 ```bash
 python3 scripts/generate_proxy_configs.py --interactive
@@ -31,7 +31,7 @@ python3 scripts/generate_proxy_configs.py --interactive
 
 文件输入、`--relay-mode chain|realm`、以及 Shadowrocket / Mihomo 导入步骤见 [docs/generate-proxy-configs.md](docs/generate-proxy-configs.md)。
 
-`chain` 模式不用改韩国服务器。`realm` 模式需要把生成的 `realm-config.toml` 放到韩国机器上运行 realm，并放行对应端口。
+`chain` 模式不用改香港或首尔服务器。`realm` 模式需要把生成的 realm TOML 放到对应的香港 / 首尔机器上运行 realm，并放行对应端口。
 
 ## 一、关于「fallback」
 

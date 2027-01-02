@@ -70,6 +70,34 @@ US_VLESS_XHTTP = (
     "&type=xhttp&path=%2Fxhttp&host=xhttp.example.com#us-xhttp"
 )
 US_HY2 = "hy2://us-hy2-secret@us-hy2.example.com:8443?sni=us-hy2.example.com#us-hy2"
+US_HY2_PIN = (
+    "hy2://us-hy2-secret@us-hy2.example.com:8443"
+    "?sni=us-hy2.example.com&insecure=0"
+    "&pinSHA256=ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+    "#us-hy2-pin"
+)
+HK_VMESS_JSON = {
+    "v": "2",
+    "ps": "hk-vmess",
+    "add": "hk.example.com",
+    "port": "443",
+    "id": "55555555-5555-5555-5555-555555555555",
+    "aid": "0",
+    "scy": "auto",
+    "net": "ws",
+    "type": "none",
+    "host": "hk.example.com",
+    "path": "/hk",
+    "tls": "tls",
+    "sni": "hk.example.com",
+}
+HK_VMESS = "vmess://" + base64.urlsafe_b64encode(
+    json.dumps(HK_VMESS_JSON, separators=(",", ":")).encode()
+).decode().rstrip("=")
+HK_HY2 = (
+    "hysteria2://hk-hy2-secret@hk-hy2.example.com:443"
+    "?sni=hk-hy2.example.com&insecure=0#hk-hy2"
+)
 US_TROJAN = (
     "trojan://trojan-secret@us-trojan.example.com:443"
     "?sni=us-trojan.example.com&allowInsecure=0#us-trojan"
@@ -168,6 +196,21 @@ class ParseShareLinkTests(unittest.TestCase):
         hysteria2 = gen.parse_share_link(KR_HY2)
         self.assertEqual(hysteria2["type"], "hysteria2")
         self.assertEqual(hysteria2["password"], "kr-hy2-secret")
+
+    def test_parse_hysteria2_pin_sha256(self):
+        proxy = gen.parse_share_link(US_HY2_PIN)
+        self.assertEqual(proxy["type"], "hysteria2")
+        self.assertEqual(
+            proxy["fingerprint"],
+            "ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        )
+        self.assertFalse(proxy.get("skip-cert-verify", False))
+
+        mixed = gen.parse_share_link(
+            "hysteria2://pin-secret@pin.example.com:443"
+            "?sni=pin.example.com&insecure=0&PINSHA256=FFEEDDCCBBAA9988#pin-case"
+        )
+        self.assertEqual(mixed["fingerprint"], "FFEEDDCCBBAA9988")
 
     def test_parse_trojan(self):
         proxy = gen.parse_share_link(US_TROJAN)
@@ -279,13 +322,13 @@ class ChainRelayTests(unittest.TestCase):
         self.assertEqual(reality["uuid"], "22222222-2222-2222-2222-222222222222")
         self.assertEqual(reality["reality-opts"]["public-key"], "PUBLICKEYVALUE")
         self.assertEqual(reality["servername"], "www.microsoft.com")
-        self.assertEqual(reality["dialer-proxy"], "韩国中转入口")
-        self.assertTrue(reality["name"].startswith("[韩国中转美国]"))
+        self.assertEqual(reality["dialer-proxy"], "首尔中转入口")
+        self.assertTrue(reality["name"].startswith("[首尔中转美国]"))
 
         hy2 = next(item for item in relayed if item["origin_name"] == "us-hy2")
         self.assertEqual(hy2["password"], "us-hy2-secret")
         self.assertEqual(hy2["sni"], "us-hy2.example.com")
-        self.assertEqual(hy2["dialer-proxy"], "韩国中转入口")
+        self.assertEqual(hy2["dialer-proxy"], "首尔中转入口")
 
     def test_chain_warns_when_us_node_is_hy2(self):
         bundle = gen.build_bundle(self.kr, self.us, relay_mode="chain")
@@ -295,7 +338,7 @@ class ChainRelayTests(unittest.TestCase):
 
     def test_direct_nodes_are_prefixed(self):
         bundle = gen.build_bundle(self.kr, self.us, relay_mode="chain")
-        self.assertTrue(all(item["name"].startswith("[直连韩国]") for item in bundle["direct_kr"]))
+        self.assertTrue(all(item["name"].startswith("[首尔直连]") for item in bundle["direct_kr"]))
         self.assertTrue(all(item["name"].startswith("[直连美国]") for item in bundle["direct_us"]))
         self.assertNotIn("dialer-proxy", bundle["direct_us"][0])
 
@@ -397,20 +440,20 @@ class MihomoRenderTests(unittest.TestCase):
         config = self._load_yaml(text)
         self.assertFalse(config["ipv6"])
         group_names = [group["name"] for group in config["proxy-groups"]]
-        for name in ("直连韩国", "韩国中转美国", "直连美国", "PROXY", "韩国中转入口"):
+        for name in ("首尔直连", "首尔中转美国", "直连美国", "PROXY", "首尔中转入口"):
             self.assertIn(name, group_names)
         self.assertTrue(any(name in group_names for name in ("AI", "Google-Cloud-Code")))
 
         proxy_group = next(group for group in config["proxy-groups"] if group["name"] == "PROXY")
         self.assertEqual(proxy_group["type"], "select")
-        self.assertIn("直连韩国", proxy_group["proxies"])
-        self.assertIn("韩国中转美国", proxy_group["proxies"])
+        self.assertIn("首尔直连", proxy_group["proxies"])
+        self.assertIn("首尔中转美国", proxy_group["proxies"])
         self.assertIn("直连美国", proxy_group["proxies"])
 
         google_group = next(
             group for group in config["proxy-groups"] if group["name"] == "Google-Cloud-Code"
         )
-        self.assertEqual(google_group["proxies"][0], "韩国中转美国")
+        self.assertEqual(google_group["proxies"][0], "首尔中转美国")
 
         providers = config["rule-providers"]
         self.assertIn("google-cloud-code", providers)
@@ -424,10 +467,10 @@ class MihomoRenderTests(unittest.TestCase):
         relayed = [
             proxy
             for proxy in config["proxies"]
-            if str(proxy["name"]).startswith("[韩国中转美国]")
+            if str(proxy["name"]).startswith("[首尔中转美国]")
         ]
         self.assertTrue(relayed)
-        self.assertTrue(all(proxy.get("dialer-proxy") == "韩国中转入口" for proxy in relayed))
+        self.assertTrue(all(proxy.get("dialer-proxy") == "首尔中转入口" for proxy in relayed))
         reality = next(proxy for proxy in relayed if "us-reality" in proxy["name"])
         self.assertEqual(reality["server"], "us.example.com")
         self.assertEqual(reality["uuid"], "22222222-2222-2222-2222-222222222222")
@@ -449,7 +492,7 @@ class MihomoRenderTests(unittest.TestCase):
         relayed = [
             proxy
             for proxy in config["proxies"]
-            if str(proxy["name"]).startswith("[韩国中转美国]")
+            if str(proxy["name"]).startswith("[首尔中转美国]")
         ]
         self.assertEqual(relayed[0]["server"], "kr-relay.example.com")
         self.assertEqual(relayed[0]["port"], 10086)
@@ -473,18 +516,18 @@ class ShadowrocketRenderTests(unittest.TestCase):
         self.assertIn("[URL Rewrite]", conf)
         self.assertIn("[Proxy]", conf)
         self.assertIn("[Proxy Group]", conf)
-        self.assertIn("PROXY = select, 韩国中转美国, 直连韩国, 直连美国", conf)
-        self.assertIn("直连韩国 = ", conf)
-        self.assertIn("韩国中转美国 = ", conf)
+        self.assertIn("PROXY = select, 首尔中转美国, 首尔直连, 直连美国", conf)
+        self.assertIn("首尔直连 = ", conf)
+        self.assertIn("首尔中转美国 = ", conf)
         self.assertIn("直连美国 = ", conf)
-        self.assertIn("= relay, 韩国中转入口,", conf)
-        self.assertIn("[直连韩国]", conf)
+        self.assertIn("= relay, 首尔中转入口,", conf)
+        self.assertIn("[首尔直连]", conf)
         self.assertIn("[直连美国]", conf)
 
     def test_shadowrocket_links_and_base64_subscription_chain(self):
         bundle = gen.build_bundle(self.kr, self.us, relay_mode="chain")
         links = gen.render_share_links(bundle)
-        self.assertIn("[直连韩国]", links)
+        self.assertIn("[首尔直连]", links)
         self.assertIn("[直连美国]", links)
         decoded_names = []
         for line in links.splitlines():
@@ -498,7 +541,7 @@ class ShadowrocketRenderTests(unittest.TestCase):
                 decoded_names.append(data["ps"])
             else:
                 decoded_names.append(urllib.parse.unquote(fragment))
-        self.assertTrue(any(name.startswith("[直连韩国]") for name in decoded_names))
+        self.assertTrue(any(name.startswith("[首尔直连]") for name in decoded_names))
         self.assertTrue(any(name.startswith("[直连美国]") for name in decoded_names))
 
         subscription = gen.render_base64_subscription(bundle)
@@ -519,7 +562,7 @@ class ShadowrocketRenderTests(unittest.TestCase):
         relay_lines = [
             line
             for line in links.splitlines()
-            if line and not line.startswith("#") and "[韩国中转美国]" in urllib.parse.unquote(line)
+            if line and not line.startswith("#") and "[首尔中转美国]" in urllib.parse.unquote(line)
         ]
         self.assertTrue(relay_lines)
         reality = next(line for line in relay_lines if "vless://" in line)
@@ -537,7 +580,7 @@ class ShadowrocketRenderTests(unittest.TestCase):
         conf = gen.render_shadowrocket_conf(bundle, self.default_conf)
         self.assertIn("kr-relay.example.com", conf)
         self.assertIn("10086", conf)
-        self.assertNotIn("= relay, 韩国中转入口,", conf)
+        self.assertNotIn("= relay, 首尔中转入口,", conf)
 
 
 class TuicAnytlsRelayTests(unittest.TestCase):
@@ -559,41 +602,41 @@ class TuicAnytlsRelayTests(unittest.TestCase):
         self.assertEqual(tuic["uuid"], "22222222-2222-2222-2222-222222222222")
         self.assertEqual(tuic["password"], "us-tuic-secret")
         self.assertEqual(tuic["sni"], "us-tuic.example.com")
-        self.assertEqual(tuic["dialer-proxy"], "韩国中转入口")
+        self.assertEqual(tuic["dialer-proxy"], "首尔中转入口")
         self.assertEqual(anytls["password"], "us-anytls-secret")
         self.assertEqual(anytls["sni"], "us-anytls.example.com")
         self.assertEqual(anytls["client-fingerprint"], "chrome")
-        self.assertEqual(anytls["dialer-proxy"], "韩国中转入口")
+        self.assertEqual(anytls["dialer-proxy"], "首尔中转入口")
         warnings = "\n".join(bundle["warnings"])
         self.assertIn("tuic", warnings.lower())
         self.assertIn("UDP", warnings)
 
         config = self._load_yaml(gen.render_mihomo_yaml(bundle))
         mihomo_tuic = next(
-            proxy for proxy in config["proxies"] if proxy["name"] == "[韩国中转美国] us-tuic"
+            proxy for proxy in config["proxies"] if proxy["name"] == "[首尔中转美国] us-tuic"
         )
         mihomo_anytls = next(
-            proxy for proxy in config["proxies"] if proxy["name"] == "[韩国中转美国] us-anytls"
+            proxy for proxy in config["proxies"] if proxy["name"] == "[首尔中转美国] us-anytls"
         )
         self.assertEqual(mihomo_tuic["type"], "tuic")
         self.assertEqual(mihomo_tuic["congestion-controller"], "bbr")
         self.assertEqual(mihomo_tuic["udp-relay-mode"], "native")
-        self.assertEqual(mihomo_tuic["dialer-proxy"], "韩国中转入口")
+        self.assertEqual(mihomo_tuic["dialer-proxy"], "首尔中转入口")
         self.assertEqual(mihomo_anytls["type"], "anytls")
         self.assertEqual(mihomo_anytls["idle-session-check-interval"], 20)
-        self.assertEqual(mihomo_anytls["dialer-proxy"], "韩国中转入口")
+        self.assertEqual(mihomo_anytls["dialer-proxy"], "首尔中转入口")
 
         conf = gen.render_shadowrocket_conf(bundle, self.default_conf)
-        self.assertIn("[直连韩国] kr tuic = tuic,", conf)
+        self.assertIn("[首尔直连] kr tuic = tuic,", conf)
         self.assertIn("[直连美国] us-anytls = anytls,", conf)
-        self.assertIn("[韩国中转美国] us-tuic = relay, 韩国中转入口, [直连美国] us-tuic", conf)
+        self.assertIn("[首尔中转美国] us-tuic = relay, 首尔中转入口, [直连美国] us-tuic", conf)
 
         links = gen.render_share_links(bundle)
         subscription = base64.b64decode(gen.render_base64_subscription(bundle).encode()).decode()
         for blob in (links, subscription):
             self.assertIn("tuic://", blob)
             self.assertIn("anytls://", blob)
-            self.assertIn("%5B%E7%9B%B4%E8%BF%9E%E9%9F%A9%E5%9B%BD%5D", blob)
+            self.assertIn("%5B%E9%A6%96%E5%B0%94%E7%9B%B4%E8%BF%9E%5D", blob)
             self.assertIn("%5B%E7%9B%B4%E8%BF%9E%E7%BE%8E%E5%9B%BD%5D", blob)
 
     def test_realm_tuic_anytls_rewrite_and_toml(self):
@@ -625,7 +668,7 @@ class TuicAnytlsRelayTests(unittest.TestCase):
 
         config = self._load_yaml(gen.render_mihomo_yaml(bundle))
         mihomo_tuic = next(
-            proxy for proxy in config["proxies"] if proxy["name"] == "[韩国中转美国] us-tuic"
+            proxy for proxy in config["proxies"] if proxy["name"] == "[首尔中转美国] us-tuic"
         )
         self.assertEqual(mihomo_tuic["server"], "kr-relay.example.com")
         self.assertEqual(mihomo_tuic["port"], 10086)
@@ -646,16 +689,16 @@ class TuicAnytlsRelayTests(unittest.TestCase):
         )
         self.assertIn("sni=us-tuic.example.com", relay_tuic)
         self.assertIn("sni=us-anytls.example.com", relay_anytls)
-        self.assertIn("%5B%E9%9F%A9%E5%9B%BD%E4%B8%AD%E8%BD%AC%E7%BE%8E%E5%9B%BD%5D", relay_tuic)
+        self.assertIn("%5B%E9%A6%96%E5%B0%94%E4%B8%AD%E8%BD%AC%E7%BE%8E%E5%9B%BD%5D", relay_tuic)
         self.assertIn(relay_tuic, subscription)
         self.assertIn(relay_anytls, subscription)
-        self.assertIn("[直连韩国]", links)
+        self.assertIn("[首尔直连]", links)
         self.assertIn("[直连美国]", links)
-        self.assertIn("[韩国中转美国]", links)
+        self.assertIn("[首尔中转美国]", links)
 
         conf = gen.render_shadowrocket_conf(bundle, self.default_conf)
-        self.assertIn("[韩国中转美国] us-tuic = tuic, kr-relay.example.com, 10086", conf)
-        self.assertIn("[韩国中转美国] us-anytls = anytls, kr-relay.example.com, 10087", conf)
+        self.assertIn("[首尔中转美国] us-tuic = tuic, kr-relay.example.com, 10086", conf)
+        self.assertIn("[首尔中转美国] us-anytls = anytls, kr-relay.example.com, 10087", conf)
 
 
 class CliTests(unittest.TestCase):
@@ -743,13 +786,14 @@ class CliTests(unittest.TestCase):
             yaml_text = (out_dir / "mihomo.yaml").read_text(encoding="utf-8")
             self.assertIn("kr-relay.example.com", yaml_text)
             self.assertIn("10086", yaml_text)
-            self.assertIn("韩国", result.stdout)
+            self.assertIn("首尔", result.stdout)
 
-    def test_cli_interactive_two_stage_input(self):
+    def test_cli_interactive_three_stage_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "out"
             stdin = "\n".join(
                 [
+                    "",
                     KR_VMESS,
                     "",
                     US_VLESS_REALITY,
@@ -760,9 +804,197 @@ class CliTests(unittest.TestCase):
             result = self._run(["--output-dir", str(out_dir), "--interactive"], stdin=stdin)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             links = (out_dir / "shadowrocket-links.txt").read_text(encoding="utf-8")
-            self.assertIn("[直连韩国]", links)
+            self.assertIn("[首尔直连]", links)
             self.assertIn("[直连美国]", links)
             self.assertTrue((out_dir / "mihomo.yaml").is_file())
+
+    def test_cli_five_mode_hk_seoul_us_and_dual_realm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            hk_file = tmp_path / "hk.txt"
+            seoul_file = tmp_path / "seoul.txt"
+            us_file = tmp_path / "us.txt"
+            write_lines(hk_file, [HK_VMESS, HK_HY2])
+            write_lines(seoul_file, [KR_VMESS, KR_HY2])
+            write_lines(us_file, [US_VLESS_REALITY, US_HY2_PIN])
+
+            chain_dir = tmp_path / "chain"
+            chain = self._run(
+                [
+                    "--hk-file",
+                    str(hk_file),
+                    "--seoul-file",
+                    str(seoul_file),
+                    "--us-file",
+                    str(us_file),
+                    "--output-dir",
+                    str(chain_dir),
+                    "--relay-mode",
+                    "chain",
+                ]
+            )
+            self.assertEqual(chain.returncode, 0, chain.stderr)
+            yaml_text = (chain_dir / "mihomo.yaml").read_text(encoding="utf-8")
+            for name in (
+                "香港直连",
+                "首尔直连",
+                "香港中转美国",
+                "首尔中转美国",
+                "直连美国",
+                "香港中转入口",
+                "首尔中转入口",
+            ):
+                self.assertIn(name, yaml_text)
+            self.assertIn("dialer-proxy: \"香港中转入口\"", yaml_text)
+            self.assertIn("dialer-proxy: \"首尔中转入口\"", yaml_text)
+            self.assertIn(
+                "fingerprint: \"ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"",
+                yaml_text,
+            )
+            conf = (chain_dir / "shadowrocket.conf").read_text(encoding="utf-8")
+            self.assertIn(
+                "PROXY = select, 香港中转美国, 首尔中转美国, 香港直连, 首尔直连, 直连美国",
+                conf,
+            )
+            self.assertIn(
+                "Google-Cloud-Code = select, 香港中转美国, 首尔中转美国, 直连美国, 首尔直连",
+                conf,
+            )
+            self.assertNotIn("Google-Cloud-Code = select, 香港直连", conf)
+            links = (chain_dir / "shadowrocket-links.txt").read_text(encoding="utf-8")
+            self.assertIn("[香港直连]", links)
+            self.assertIn("[首尔直连]", links)
+            self.assertIn("[直连美国]", links)
+            self.assertIn("pinSHA256=ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789", links)
+
+            realm_dir = tmp_path / "realm"
+            realm = self._run(
+                [
+                    "--hk-file",
+                    str(hk_file),
+                    "--kr-file",
+                    str(seoul_file),
+                    "--direct-file",
+                    str(us_file),
+                    "--output-dir",
+                    str(realm_dir),
+                    "--relay-mode",
+                    "realm",
+                    "--hk-realm-host",
+                    "hk-relay.example.com",
+                    "--hk-realm-port-start",
+                    "10086",
+                    "--seoul-realm-host",
+                    "seoul-relay.example.com",
+                    "--seoul-realm-port-start",
+                    "10086",
+                ]
+            )
+            self.assertEqual(realm.returncode, 0, realm.stderr)
+            self.assertTrue((realm_dir / "realm-hk-config.toml").is_file())
+            self.assertTrue((realm_dir / "realm-seoul-config.toml").is_file())
+            self.assertFalse((realm_dir / "realm-config.toml").exists())
+            hk_toml = (realm_dir / "realm-hk-config.toml").read_text(encoding="utf-8")
+            seoul_toml = (realm_dir / "realm-seoul-config.toml").read_text(encoding="utf-8")
+            self.assertIn("us.example.com:443", hk_toml)
+            self.assertIn("us-hy2.example.com:8443", seoul_toml)
+            realm_yaml = (realm_dir / "mihomo.yaml").read_text(encoding="utf-8")
+            self.assertIn("hk-relay.example.com", realm_yaml)
+            self.assertIn("seoul-relay.example.com", realm_yaml)
+            realm_links = (realm_dir / "shadowrocket-links.txt").read_text(encoding="utf-8")
+            self.assertIn("[香港中转美国]", realm_links)
+            self.assertIn("[首尔中转美国]", realm_links)
+            self.assertIn("hk-relay.example.com:10086", realm_links)
+            self.assertIn("seoul-relay.example.com:10086", realm_links)
+
+
+class FiveModeRelayTests(unittest.TestCase):
+    def setUp(self):
+        self.hk = gen.load_batch("\n".join([HK_VMESS, HK_HY2]))
+        self.seoul = gen.load_batch("\n".join([KR_VMESS, KR_HY2]))
+        self.us = gen.load_batch("\n".join([US_VLESS_REALITY, US_HY2_PIN]))
+        self.default_conf = (ROOT / "shadowrocket" / "default.conf").read_text(encoding="utf-8")
+
+    def _load_yaml(self, text: str):
+        if yaml is None:
+            self.skipTest("PyYAML is required for structured YAML assertions")
+        return yaml.safe_load(text)
+
+    def test_five_mode_chain_prefixes_and_dialers(self):
+        bundle = gen.build_bundle(self.hk, self.seoul, self.us, relay_mode="chain")
+        self.assertTrue(all(item["name"].startswith("[香港直连]") for item in bundle["direct_hk"]))
+        self.assertTrue(all(item["name"].startswith("[首尔直连]") for item in bundle["direct_seoul"]))
+        self.assertTrue(all(item["name"].startswith("[直连美国]") for item in bundle["direct_us"]))
+        self.assertTrue(all(item["name"].startswith("[香港中转美国]") for item in bundle["relayed_hk"]))
+        self.assertTrue(all(item["name"].startswith("[首尔中转美国]") for item in bundle["relayed_seoul"]))
+        self.assertTrue(all(item["dialer-proxy"] == "香港中转入口" for item in bundle["relayed_hk"]))
+        self.assertTrue(all(item["dialer-proxy"] == "首尔中转入口" for item in bundle["relayed_seoul"]))
+
+        config = self._load_yaml(gen.render_mihomo_yaml(bundle))
+        group_names = [group["name"] for group in config["proxy-groups"]]
+        for name in (
+            "香港直连",
+            "首尔直连",
+            "香港中转美国",
+            "首尔中转美国",
+            "直连美国",
+            "香港中转入口",
+            "首尔中转入口",
+            "PROXY",
+            "AI",
+            "Google-Cloud-Code",
+        ):
+            self.assertIn(name, group_names)
+        proxy_group = next(group for group in config["proxy-groups"] if group["name"] == "PROXY")
+        self.assertEqual(
+            proxy_group["proxies"][:5],
+            ["香港中转美国", "首尔中转美国", "香港直连", "首尔直连", "直连美国"],
+        )
+        google_group = next(
+            group for group in config["proxy-groups"] if group["name"] == "Google-Cloud-Code"
+        )
+        self.assertEqual(
+            google_group["proxies"][:4],
+            ["香港中转美国", "首尔中转美国", "直连美国", "首尔直连"],
+        )
+        self.assertNotEqual(google_group["proxies"][0], "香港直连")
+        pinned = next(proxy for proxy in config["proxies"] if proxy["name"] == "[直连美国] us-hy2-pin")
+        self.assertEqual(pinned["type"], "hysteria2")
+        self.assertEqual(
+            pinned["fingerprint"],
+            "ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        )
+
+        conf = gen.render_shadowrocket_conf(bundle, self.default_conf)
+        self.assertIn("[香港中转美国] us-reality = relay, 香港中转入口, [直连美国] us-reality", conf)
+        self.assertIn("[首尔中转美国] us-reality = relay, 首尔中转入口, [直连美国] us-reality", conf)
+        links = gen.render_share_links(bundle)
+        self.assertIn("[香港直连]", links)
+        self.assertIn("[首尔直连]", links)
+        self.assertIn("pinSHA256=", links)
+
+    def test_five_mode_realm_rewrites_both_regions(self):
+        bundle = gen.build_bundle(
+            self.hk,
+            self.seoul,
+            self.us,
+            relay_mode="realm",
+            hk_realm_host="hk-relay.example.com",
+            hk_realm_port_start=10086,
+            kr_realm_host="seoul-relay.example.com",
+            kr_realm_port_start=10086,
+        )
+        hk_relay = bundle["relayed_hk"][0]
+        seoul_relay = bundle["relayed_seoul"][0]
+        self.assertEqual(hk_relay["server"], "hk-relay.example.com")
+        self.assertEqual(hk_relay["port"], 10086)
+        self.assertEqual(seoul_relay["server"], "seoul-relay.example.com")
+        self.assertEqual(seoul_relay["port"], 10086)
+        self.assertEqual(hk_relay["servername"], "www.microsoft.com")
+        files = gen.realm_output_files(bundle)
+        self.assertEqual(set(files), {"realm-hk-config.toml", "realm-seoul-config.toml"})
+        self.assertIn('remote = "us.example.com:443"', files["realm-hk-config.toml"])
+        self.assertIn('remote = "us-hy2.example.com:8443"', files["realm-seoul-config.toml"])
 
 
 class RepoRuleSyncTests(unittest.TestCase):

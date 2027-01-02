@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Shadowrocket and Mihomo configs from Korea + US share links.
+"""Generate Shadowrocket and Mihomo configs from HK / Seoul / US share links.
 
 Python 3 standard library only. Do not commit real share links or generated
 configs that contain credentials.
@@ -19,16 +19,23 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONF = REPO_ROOT / "shadowrocket" / "default.conf"
 RULE_BASE = "https://raw.githubusercontent.com/JR-Rong/proxy-rules/main/mihomo/rules"
-PREFIX_KR = "[直连韩国]"
-PREFIX_RELAY = "[韩国中转美国]"
+PREFIX_HK = "[香港直连]"
+PREFIX_SEOUL = "[首尔直连]"
+PREFIX_HK_RELAY = "[香港中转美国]"
+PREFIX_SEOUL_RELAY = "[首尔中转美国]"
 PREFIX_US = "[直连美国]"
-GROUP_KR = "直连韩国"
-GROUP_RELAY = "韩国中转美国"
+GROUP_HK = "香港直连"
+GROUP_SEOUL = "首尔直连"
+GROUP_HK_RELAY = "香港中转美国"
+GROUP_SEOUL_RELAY = "首尔中转美国"
 GROUP_US = "直连美国"
-GROUP_ENTRY = "韩国中转入口"
+GROUP_HK_ENTRY = "香港中转入口"
+GROUP_SEOUL_ENTRY = "首尔中转入口"
 GROUP_PROXY = "PROXY"
 GROUP_AI = "AI"
 GROUP_GCC = "Google-Cloud-Code"
+AI_MODE_PREFERENCE = (GROUP_HK_RELAY, GROUP_SEOUL_RELAY, GROUP_US, GROUP_SEOUL)
+PROXY_MODE_ORDER = (GROUP_HK_RELAY, GROUP_SEOUL_RELAY, GROUP_HK, GROUP_SEOUL, GROUP_US)
 
 
 def truthy(value):
@@ -39,6 +46,15 @@ def first(query, *keys, default=""):
     for key in keys:
         if key in query and query[key]:
             return query[key][0]
+    return default
+
+
+def first_ci(query, *keys, default=""):
+    lowered = {str(key).lower(): value for key, value in query.items()}
+    for key in keys:
+        values = lowered.get(str(key).lower())
+        if values:
+            return values[0]
     return default
 
 
@@ -226,6 +242,9 @@ def parse_hysteria2(url, used):
         proxy["alpn"] = alpn
     if truthy(first(query, "insecure", "allowInsecure", "allow_insecure")):
         proxy["skip-cert-verify"] = True
+    pin = first_ci(query, "pinSHA256", "pinsha256", "pin-sha256")
+    if pin:
+        proxy["fingerprint"] = urllib.parse.unquote(pin)
     obfs = first(query, "obfs")
     if obfs:
         proxy["obfs"] = obfs
@@ -518,47 +537,42 @@ def is_udp_protocol(proxy):
     return proxy.get("type") in {"hysteria2", "tuic"}
 
 
-def build_bundle(
-    kr_proxies,
+def _relay_region(
+    front_proxies,
     us_proxies,
-    relay_mode="chain",
-    realm_host=None,
-    realm_port_start=10086,
+    used,
+    prefix,
+    entry_group,
+    relay_mode,
+    realm_host,
+    realm_port_start,
+    region_label,
 ):
-    if not kr_proxies:
-        raise ValueError("Batch 1 (Korea / relay entry) has no share links")
-    if not us_proxies:
-        raise ValueError("Batch 2 (US / direct) has no share links")
-    if relay_mode not in {"chain", "realm"}:
-        raise ValueError("relay_mode must be chain or realm")
-    if relay_mode == "realm" and not realm_host:
-        raise ValueError("--realm-host is required when --relay-mode realm")
-
-    used = set()
-    direct_kr = [prefixed_copy(item, PREFIX_KR, used) for item in kr_proxies]
-    direct_us = [prefixed_copy(item, PREFIX_US, used) for item in us_proxies]
+    relayed = []
+    mappings = []
     warnings = []
-    realm_mappings = []
-    relayed_us = []
-
+    if not front_proxies or not us_proxies:
+        return relayed, mappings, warnings
     if relay_mode == "chain":
         for item in us_proxies:
-            relayed = prefixed_copy(item, PREFIX_RELAY, used)
-            relayed["dialer-proxy"] = GROUP_ENTRY
-            relayed_us.append(relayed)
+            node = prefixed_copy(item, prefix, used)
+            node["dialer-proxy"] = entry_group
+            relayed.append(node)
             if is_udp_protocol(item):
                 warnings.append(
                     f"US node {item['origin_name']} is {item['type']} (UDP/QUIC). "
-                    "Client-side chain relay requires a UDP-capable Korea front node; "
-                    "otherwise use --relay-mode realm."
+                    f"Client-side chain relay via {region_label} requires a UDP-capable "
+                    f"{region_label} front node; otherwise use --relay-mode realm."
                 )
     else:
+        if not realm_host:
+            raise ValueError(f"{region_label} realm host is required when --relay-mode realm")
         port = int(realm_port_start)
         for item in us_proxies:
-            relayed = prefixed_copy(item, PREFIX_RELAY, used)
-            relayed = rewrite_endpoint(relayed, realm_host, port)
-            relayed_us.append(relayed)
-            realm_mappings.append(
+            node = prefixed_copy(item, prefix, used)
+            node = rewrite_endpoint(node, realm_host, port)
+            relayed.append(node)
+            mappings.append(
                 {
                     "listen_port": port,
                     "remote_host": item["server"],
@@ -567,18 +581,117 @@ def build_bundle(
                 }
             )
             port += 1
+    return relayed, mappings, warnings
+
+
+def build_bundle(
+    hk_proxies,
+    seoul_proxies=None,
+    us_proxies=None,
+    relay_mode="chain",
+    realm_host=None,
+    realm_port_start=10086,
+    hk_realm_host=None,
+    hk_realm_port_start=10086,
+    kr_realm_host=None,
+    kr_realm_port_start=None,
+):
+    # Backward compatible: build_bundle(seoul, us)
+    if us_proxies is None and isinstance(seoul_proxies, list):
+        us_proxies = seoul_proxies
+        seoul_proxies = hk_proxies
+        hk_proxies = []
+    hk_proxies = list(hk_proxies or [])
+    seoul_proxies = list(seoul_proxies or [])
+    us_proxies = list(us_proxies or [])
+
+    if not hk_proxies and not seoul_proxies and not us_proxies:
+        raise ValueError("at least one of Hong Kong, Seoul, or US share links is required")
+    if relay_mode not in {"chain", "realm"}:
+        raise ValueError("relay_mode must be chain or realm")
+
+    if kr_realm_host is None:
+        kr_realm_host = realm_host
+    if kr_realm_port_start is None:
+        kr_realm_port_start = realm_port_start
+
+    used = set()
+    direct_hk = [prefixed_copy(item, PREFIX_HK, used) for item in hk_proxies]
+    direct_seoul = [prefixed_copy(item, PREFIX_SEOUL, used) for item in seoul_proxies]
+    direct_us = [prefixed_copy(item, PREFIX_US, used) for item in us_proxies]
+
+    relayed_hk, realm_hk_mappings, hk_warnings = _relay_region(
+        hk_proxies,
+        us_proxies,
+        used,
+        PREFIX_HK_RELAY,
+        GROUP_HK_ENTRY,
+        relay_mode,
+        hk_realm_host,
+        hk_realm_port_start,
+        "Hong Kong",
+    )
+    relayed_seoul, realm_seoul_mappings, seoul_warnings = _relay_region(
+        seoul_proxies,
+        us_proxies,
+        used,
+        PREFIX_SEOUL_RELAY,
+        GROUP_SEOUL_ENTRY,
+        relay_mode,
+        kr_realm_host,
+        kr_realm_port_start,
+        "Seoul",
+    )
 
     return {
         "relay_mode": relay_mode,
-        "realm_host": realm_host,
-        "realm_port_start": int(realm_port_start),
-        "direct_kr": direct_kr,
+        "realm_host": kr_realm_host,
+        "realm_port_start": int(kr_realm_port_start or 10086),
+        "hk_realm_host": hk_realm_host,
+        "hk_realm_port_start": int(hk_realm_port_start or 10086),
+        "kr_realm_host": kr_realm_host,
+        "kr_realm_port_start": int(kr_realm_port_start or 10086),
+        "direct_hk": direct_hk,
+        "direct_seoul": direct_seoul,
+        "direct_kr": direct_seoul,
         "direct_us": direct_us,
-        "relayed_us": relayed_us,
-        "realm_mappings": realm_mappings,
-        "warnings": warnings,
-        "kr_udp_capable": any(is_udp_protocol(item) or item.get("udp") for item in kr_proxies),
+        "relayed_hk": relayed_hk,
+        "relayed_seoul": relayed_seoul,
+        "relayed_us": relayed_seoul or relayed_hk,
+        "realm_hk_mappings": realm_hk_mappings,
+        "realm_seoul_mappings": realm_seoul_mappings,
+        "realm_mappings": realm_seoul_mappings or realm_hk_mappings,
+        "warnings": hk_warnings + seoul_warnings,
     }
+
+
+def available_mode_groups(bundle):
+    mapping = [
+        (GROUP_HK_RELAY, bundle["relayed_hk"]),
+        (GROUP_SEOUL_RELAY, bundle["relayed_seoul"]),
+        (GROUP_HK, bundle["direct_hk"]),
+        (GROUP_SEOUL, bundle["direct_seoul"]),
+        (GROUP_US, bundle["direct_us"]),
+    ]
+    return [name for name, items in mapping if items]
+
+
+def preferred_ai_groups(bundle):
+    available = set(available_mode_groups(bundle))
+    groups = [name for name in AI_MODE_PREFERENCE if name in available]
+    if GROUP_PROXY not in groups:
+        groups.append(GROUP_PROXY)
+    return groups
+
+
+def all_direct_and_relay_nodes(bundle):
+    return (
+        bundle["direct_hk"]
+        + bundle["direct_seoul"]
+        + bundle["direct_us"]
+        + bundle["relayed_hk"]
+        + bundle["relayed_seoul"]
+    )
 
 
 def mihomo_proxy(proxy):
@@ -647,55 +760,47 @@ def dump_yaml(value, indent=0):
     return lines
 
 
-def render_mihomo_yaml(bundle):
-    proxies = [mihomo_proxy(item) for item in bundle["direct_kr"] + bundle["direct_us"] + bundle["relayed_us"]]
-    kr_names = [item["name"] for item in bundle["direct_kr"]]
-    us_names = [item["name"] for item in bundle["direct_us"]]
-    relay_names = [item["name"] for item in bundle["relayed_us"]]
+def _fallback_group(name, proxies):
+    return {
+        "name": name,
+        "type": "fallback",
+        "proxies": proxies,
+        "url": "https://www.gstatic.com/generate_204",
+        "interval": 300,
+    }
 
-    proxy_groups = [
-        {
-            "name": GROUP_ENTRY,
-            "type": "select",
-            "proxies": kr_names,
-        },
-        {
-            "name": GROUP_KR,
-            "type": "fallback",
-            "proxies": kr_names,
-            "url": "https://www.gstatic.com/generate_204",
-            "interval": 300,
-        },
-        {
-            "name": GROUP_RELAY,
-            "type": "fallback",
-            "proxies": relay_names,
-            "url": "https://www.gstatic.com/generate_204",
-            "interval": 300,
-        },
-        {
-            "name": GROUP_US,
-            "type": "fallback",
-            "proxies": us_names,
-            "url": "https://www.gstatic.com/generate_204",
-            "interval": 300,
-        },
-        {
-            "name": GROUP_PROXY,
-            "type": "select",
-            "proxies": [GROUP_RELAY, GROUP_KR, GROUP_US] + kr_names + relay_names + us_names + ["DIRECT"],
-        },
-        {
-            "name": GROUP_GCC,
-            "type": "select",
-            "proxies": [GROUP_RELAY, GROUP_PROXY, GROUP_US, GROUP_KR],
-        },
-        {
-            "name": GROUP_AI,
-            "type": "select",
-            "proxies": [GROUP_RELAY, GROUP_PROXY, GROUP_US, GROUP_KR],
-        },
-    ]
+
+def render_mihomo_yaml(bundle):
+    proxies = [mihomo_proxy(item) for item in all_direct_and_relay_nodes(bundle)]
+    hk_names = [item["name"] for item in bundle["direct_hk"]]
+    seoul_names = [item["name"] for item in bundle["direct_seoul"]]
+    us_names = [item["name"] for item in bundle["direct_us"]]
+    hk_relay_names = [item["name"] for item in bundle["relayed_hk"]]
+    seoul_relay_names = [item["name"] for item in bundle["relayed_seoul"]]
+    modes = available_mode_groups(bundle)
+    individual = hk_names + seoul_names + hk_relay_names + seoul_relay_names + us_names
+
+    proxy_groups = []
+    if hk_names:
+        proxy_groups.append({"name": GROUP_HK_ENTRY, "type": "select", "proxies": hk_names})
+        proxy_groups.append(_fallback_group(GROUP_HK, hk_names))
+    if seoul_names:
+        proxy_groups.append({"name": GROUP_SEOUL_ENTRY, "type": "select", "proxies": seoul_names})
+        proxy_groups.append(_fallback_group(GROUP_SEOUL, seoul_names))
+    if hk_relay_names:
+        proxy_groups.append(_fallback_group(GROUP_HK_RELAY, hk_relay_names))
+    if seoul_relay_names:
+        proxy_groups.append(_fallback_group(GROUP_SEOUL_RELAY, seoul_relay_names))
+    if us_names:
+        proxy_groups.append(_fallback_group(GROUP_US, us_names))
+
+    proxy_choices = modes + individual + ["DIRECT"]
+    if not modes:
+        proxy_choices = individual + ["DIRECT"]
+    proxy_groups.append({"name": GROUP_PROXY, "type": "select", "proxies": proxy_choices})
+    ai_choices = preferred_ai_groups(bundle)
+    proxy_groups.append({"name": GROUP_GCC, "type": "select", "proxies": ai_choices})
+    proxy_groups.append({"name": GROUP_AI, "type": "select", "proxies": list(ai_choices)})
 
     providers = {}
     for name in (
@@ -898,6 +1003,8 @@ def shadowrocket_proxy_line(proxy):
             parts.append(f"obfs={proxy['obfs']}")
         if proxy.get("obfs-password"):
             parts.append(f"obfsParam={proxy['obfs-password']}")
+        if proxy.get("fingerprint"):
+            parts.append(f"fingerprint={proxy['fingerprint']}")
         if proxy.get("skip-cert-verify"):
             parts.append("allowInsecure=1")
     elif proxy_type == "tuic":
@@ -942,75 +1049,92 @@ def render_shadowrocket_conf(bundle, default_conf):
     else:
         insert_at = len(lines)
 
-    kr_names = [item["name"] for item in bundle["direct_kr"]]
+    hk_names = [item["name"] for item in bundle["direct_hk"]]
+    seoul_names = [item["name"] for item in bundle["direct_seoul"]]
     us_names = [item["name"] for item in bundle["direct_us"]]
-    relay_names = [item["name"] for item in bundle["relayed_us"]]
+    hk_relay_names = [item["name"] for item in bundle["relayed_hk"]]
+    seoul_relay_names = [item["name"] for item in bundle["relayed_seoul"]]
 
     extra = ["", "[Proxy]"]
-    for item in bundle["direct_kr"] + bundle["direct_us"] + (
-        bundle["relayed_us"] if bundle["relay_mode"] == "realm" else []
-    ):
+    conf_nodes = bundle["direct_hk"] + bundle["direct_seoul"] + bundle["direct_us"]
+    if bundle["relay_mode"] == "realm":
+        conf_nodes += bundle["relayed_hk"] + bundle["relayed_seoul"]
+    for item in conf_nodes:
         extra.append(shadowrocket_proxy_line(item))
 
     extra.extend(["", "[Proxy Group]"])
-    extra.append(f"{GROUP_ENTRY} = select, " + ", ".join(kr_names))
+    if hk_names:
+        extra.append(f"{GROUP_HK_ENTRY} = select, " + ", ".join(hk_names))
+    if seoul_names:
+        extra.append(f"{GROUP_SEOUL_ENTRY} = select, " + ", ".join(seoul_names))
     if bundle["relay_mode"] == "chain":
-        for relayed, original in zip(bundle["relayed_us"], bundle["direct_us"]):
-            extra.append(f"{relayed['name']} = relay, {GROUP_ENTRY}, {original['name']}")
-        extra.append(f"{GROUP_RELAY} = select, " + ", ".join(relay_names))
-    else:
-        extra.append(f"{GROUP_RELAY} = select, " + ", ".join(relay_names))
-    extra.append(f"{GROUP_KR} = select, " + ", ".join(kr_names))
-    extra.append(f"{GROUP_US} = select, " + ", ".join(us_names))
-    extra.append(f"{GROUP_PROXY} = select, {GROUP_RELAY}, {GROUP_KR}, {GROUP_US}")
-    extra.append(f"{GROUP_GCC} = select, {GROUP_RELAY}, {GROUP_PROXY}, {GROUP_US}, {GROUP_KR}")
-    extra.append(f"{GROUP_AI} = select, {GROUP_RELAY}, {GROUP_PROXY}, {GROUP_US}, {GROUP_KR}")
+        for relayed, original in zip(bundle["relayed_hk"], bundle["direct_us"]):
+            extra.append(f"{relayed['name']} = relay, {GROUP_HK_ENTRY}, {original['name']}")
+        for relayed, original in zip(bundle["relayed_seoul"], bundle["direct_us"]):
+            extra.append(f"{relayed['name']} = relay, {GROUP_SEOUL_ENTRY}, {original['name']}")
+    if hk_relay_names:
+        extra.append(f"{GROUP_HK_RELAY} = select, " + ", ".join(hk_relay_names))
+    if seoul_relay_names:
+        extra.append(f"{GROUP_SEOUL_RELAY} = select, " + ", ".join(seoul_relay_names))
+    if hk_names:
+        extra.append(f"{GROUP_HK} = select, " + ", ".join(hk_names))
+    if seoul_names:
+        extra.append(f"{GROUP_SEOUL} = select, " + ", ".join(seoul_names))
+    if us_names:
+        extra.append(f"{GROUP_US} = select, " + ", ".join(us_names))
+
+    modes = available_mode_groups(bundle)
+    extra.append(f"{GROUP_PROXY} = select, " + ", ".join(modes or ["DIRECT"]))
+    ai_choices = [name for name in preferred_ai_groups(bundle) if name != GROUP_PROXY]
+    extra.append(f"{GROUP_GCC} = select, " + ", ".join(ai_choices or modes or ["DIRECT"]))
+    extra.append(f"{GROUP_AI} = select, " + ", ".join(ai_choices or modes or ["DIRECT"]))
     extra.append("")
 
     output = lines[:insert_at] + extra + lines[insert_at:]
     return "\n".join(output).rstrip() + "\n"
 
 
+def _append_link_section(lines, title, items):
+    if not items:
+        return
+    lines.append(title)
+    for item in items:
+        lines.append(f"# {item['name']}")
+        lines.append(share_link_for(item))
+    lines.append("")
+
+
 def render_share_links(bundle):
-    sections = [
-        ("# 直连韩国", bundle["direct_kr"]),
-        ("# 直连美国", bundle["direct_us"]),
-    ]
     lines = [
         "# Generated by scripts/generate_proxy_configs.py",
         f"# Relay mode: {bundle['relay_mode']}",
         "",
     ]
-    for title, items in sections:
-        lines.append(title)
-        for item in items:
-            lines.append(f"# {item['name']}")
-            lines.append(share_link_for(item))
-        lines.append("")
+    _append_link_section(lines, "# 香港直连", bundle["direct_hk"])
+    _append_link_section(lines, "# 首尔直连", bundle["direct_seoul"])
+    _append_link_section(lines, "# 直连美国", bundle["direct_us"])
 
     if bundle["relay_mode"] == "realm":
-        lines.append("# 韩国中转美国 (realm)")
-        for item in bundle["relayed_us"]:
-            lines.append(f"# {item['name']}")
-            lines.append(share_link_for(item))
-        lines.append("")
+        _append_link_section(lines, "# 香港中转美国 (realm)", bundle["relayed_hk"])
+        _append_link_section(lines, "# 首尔中转美国 (realm)", bundle["relayed_seoul"])
     else:
-        lines.append(
-            "# 韩国中转美国：请导入 shadowrocket.conf，使用 [Proxy Group] 里的 relay 链。"
-            " Shadowrocket 分享链接本身不携带链式中转参数。"
-        )
-        for item in bundle["relayed_us"]:
-            lines.append(f"# {item['name']}  (relay group in shadowrocket.conf)")
-        lines.append("")
+        if bundle["relayed_hk"] or bundle["relayed_seoul"]:
+            lines.append(
+                "# 中转美国：请导入 shadowrocket.conf，使用 [Proxy Group] 里的 relay 链。"
+                " Shadowrocket 分享链接本身不携带链式中转参数。"
+            )
+            for item in bundle["relayed_hk"] + bundle["relayed_seoul"]:
+                lines.append(f"# {item['name']}  (relay group in shadowrocket.conf)")
+            lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
 def subscription_payload_lines(bundle):
     links = []
-    for item in bundle["direct_kr"] + bundle["direct_us"]:
+    for item in bundle["direct_hk"] + bundle["direct_seoul"] + bundle["direct_us"]:
         links.append(share_link_for(item))
     if bundle["relay_mode"] == "realm":
-        for item in bundle["relayed_us"]:
+        for item in bundle["relayed_hk"] + bundle["relayed_seoul"]:
             links.append(share_link_for(item))
     return links
 
@@ -1020,13 +1144,14 @@ def render_base64_subscription(bundle):
     return base64.b64encode(payload.encode()).decode() + "\n"
 
 
-def render_realm_toml(bundle):
+def render_realm_toml(bundle, mappings=None, region_label="relay"):
     if bundle["relay_mode"] != "realm":
         raise ValueError("realm config is only generated for --relay-mode realm")
+    mappings = bundle["realm_mappings"] if mappings is None else mappings
     lines = [
         "# Generated by scripts/generate_proxy_configs.py",
-        "# Copy this file to the Korea relay server and run: realm -c config.toml",
-        "# Open the listen ports on the Korea firewall / security group.",
+        f"# Copy this file to the {region_label} server and run: realm -c config.toml",
+        "# Open the listen ports on the relay firewall / security group.",
         "",
         "[log]",
         'level = "warn"',
@@ -1036,7 +1161,7 @@ def render_realm_toml(bundle):
         "use_udp = true",
         "",
     ]
-    for mapping in bundle["realm_mappings"]:
+    for mapping in mappings:
         lines.append(f"# {mapping['name']}")
         lines.append("[[endpoints]]")
         lines.append(f'listen = "0.0.0.0:{mapping["listen_port"]}"')
@@ -1045,7 +1170,31 @@ def render_realm_toml(bundle):
     return "\n".join(lines)
 
 
-def read_interactive_batch(prompt, stdin):
+def realm_output_files(bundle):
+    if bundle["relay_mode"] != "realm":
+        return {}
+    files = {}
+    has_hk = bool(bundle["realm_hk_mappings"])
+    has_seoul = bool(bundle["realm_seoul_mappings"])
+    if has_hk and has_seoul:
+        files["realm-hk-config.toml"] = render_realm_toml(
+            bundle, bundle["realm_hk_mappings"], "Hong Kong"
+        )
+        files["realm-seoul-config.toml"] = render_realm_toml(
+            bundle, bundle["realm_seoul_mappings"], "Seoul"
+        )
+    elif has_hk:
+        files["realm-config.toml"] = render_realm_toml(
+            bundle, bundle["realm_hk_mappings"], "Hong Kong"
+        )
+    elif has_seoul:
+        files["realm-config.toml"] = render_realm_toml(
+            bundle, bundle["realm_seoul_mappings"], "Seoul"
+        )
+    return files
+
+
+def read_interactive_batch(prompt, stdin, allow_empty=False):
     print(prompt, file=sys.stderr)
     lines = []
     while True:
@@ -1053,7 +1202,7 @@ def read_interactive_batch(prompt, stdin):
         if line == "":
             break
         if line.strip() == "":
-            if lines:
+            if lines or allow_empty:
                 break
             continue
         lines.append(line.rstrip("\n"))
@@ -1069,8 +1218,7 @@ def write_outputs(bundle, output_dir, default_conf_text):
         "shadowrocket-links.txt": render_share_links(bundle),
         "shadowrocket-subscription.txt": render_base64_subscription(bundle),
     }
-    if bundle["relay_mode"] == "realm":
-        files["realm-config.toml"] = render_realm_toml(bundle)
+    files.update(realm_output_files(bundle))
     written = []
     for name, content in files.items():
         path = output_dir / name
@@ -1081,29 +1229,31 @@ def write_outputs(bundle, output_dir, default_conf_text):
 
 def print_summary(bundle, written):
     print(f"Relay mode: {bundle['relay_mode']}")
-    print(f"直连韩国: {len(bundle['direct_kr'])}  nodes")
+    print(f"香港直连: {len(bundle['direct_hk'])}  nodes")
+    print(f"首尔直连: {len(bundle['direct_seoul'])}  nodes")
     print(f"直连美国: {len(bundle['direct_us'])}  nodes")
-    print(f"韩国中转美国: {len(bundle['relayed_us'])}  nodes")
+    print(f"香港中转美国: {len(bundle['relayed_hk'])}  nodes")
+    print(f"首尔中转美国: {len(bundle['relayed_seoul'])}  nodes")
     print("Wrote:")
     for path in written:
         print(f"  {path}")
     if bundle["relay_mode"] == "chain":
         print(
-            "Chain mode needs no Korea server setup. "
+            "Chain mode needs no Hong Kong or Seoul server setup. "
             "Mihomo uses dialer-proxy; Shadowrocket uses relay groups in shadowrocket.conf."
         )
         print(
             "Import shadowrocket.conf for chain relay. "
-            "Share links / Base64 subscription contain 直连韩国 and 直连美国 nodes."
+            "Share links / Base64 subscription contain direct Hong Kong, Seoul, and US nodes."
         )
     else:
         print(
-            "Realm mode: copy realm-config.toml to the Korea server, "
-            "run `realm -c realm-config.toml`, and open the listen ports."
+            "Realm mode: copy each generated realm TOML to the matching Hong Kong "
+            "or Seoul server, run `realm -c <file>`, and open the listen ports."
         )
         print(
             "The generator only writes the config; realm itself must be installed "
-            "and started on the Korea machine."
+            "and started on the relay machine."
         )
     for warning in bundle["warnings"]:
         print(f"WARNING: {warning}", file=sys.stderr)
@@ -1111,23 +1261,45 @@ def print_summary(bundle, written):
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="Generate Shadowrocket and Mihomo configs for Korea / US / relay modes."
+        description="Generate Shadowrocket and Mihomo configs for Hong Kong / Seoul / US modes."
     )
-    parser.add_argument("--relay-file", "--kr-file", dest="kr_file", help="Batch 1: Korea share links")
-    parser.add_argument("--direct-file", "--us-file", dest="us_file", help="Batch 2: US share links")
+    parser.add_argument("--hk-file", dest="hk_file", help="Hong Kong share links")
+    parser.add_argument(
+        "--relay-file",
+        "--kr-file",
+        "--seoul-file",
+        dest="kr_file",
+        help="Seoul / Korea share links",
+    )
+    parser.add_argument("--direct-file", "--us-file", dest="us_file", help="US share links")
     parser.add_argument(
         "--relay-mode",
         choices=("chain", "realm"),
         default="chain",
-        help="chain = client-side dialer/relay (default); realm = Korea port forward",
+        help="chain = client-side dialer/relay (default); realm = HK/Seoul port forward",
     )
-    parser.add_argument("--realm-host", help="Korea IP or domain for --relay-mode realm")
-    parser.add_argument("--realm-port-start", type=int, default=10086)
+    parser.add_argument("--hk-realm-host", help="Hong Kong IP or domain for --relay-mode realm")
+    parser.add_argument("--hk-realm-port-start", type=int, default=10086)
+    parser.add_argument(
+        "--kr-realm-host",
+        "--seoul-realm-host",
+        "--realm-host",
+        dest="kr_realm_host",
+        help="Seoul IP or domain for --relay-mode realm",
+    )
+    parser.add_argument(
+        "--kr-realm-port-start",
+        "--seoul-realm-port-start",
+        "--realm-port-start",
+        dest="kr_realm_port_start",
+        type=int,
+        default=10086,
+    )
     parser.add_argument("--output-dir", default="output")
     parser.add_argument(
         "--interactive",
         action="store_true",
-        help="Read Batch 1 then Batch 2 from stdin / prompts",
+        help="Read Hong Kong, Seoul, then US share links from stdin / prompts",
     )
     parser.add_argument(
         "--shadowrocket-template",
@@ -1142,31 +1314,46 @@ def main(argv=None):
     args = parser.parse_args(argv)
     used = set()
 
-    need_interactive = args.interactive or not (args.kr_file and args.us_file)
-    if args.kr_file and args.us_file:
-        kr_proxies = load_batch_file(args.kr_file, used)
-        us_proxies = load_batch_file(args.us_file, used)
-    elif need_interactive:
+    has_files = bool(args.hk_file or args.kr_file or args.us_file)
+    if has_files and not args.interactive:
+        hk_proxies = load_batch_file(args.hk_file, used) if args.hk_file else []
+        seoul_proxies = load_batch_file(args.kr_file, used) if args.kr_file else []
+        us_proxies = load_batch_file(args.us_file, used) if args.us_file else []
+    elif args.interactive or not has_files:
         stdin = sys.stdin
-        kr_text = read_interactive_batch(
-            "Batch 1 / 中转 / 韩国入口：粘贴分享链接，每行一条，空行结束：",
+        hk_text = read_interactive_batch(
+            "步骤 1 / 香港节点：粘贴分享链接，每行一条；没有香港节点可直接回车跳过：",
             stdin,
+            allow_empty=True,
         )
-        us_text = read_interactive_batch(
-            "Batch 2 / 直连 / 美国节点：粘贴分享链接，每行一条，空行结束：",
+        seoul_text = read_interactive_batch(
+            "步骤 2 / 首尔节点：粘贴分享链接，每行一条；没有首尔节点可直接回车跳过：",
             stdin,
+            allow_empty=True,
         )
-        kr_proxies = load_batch(kr_text, used)
+        us_required_hint = (
+            "步骤 3 / 美国节点：粘贴分享链接，每行一条，空行结束。"
+            "若只使用香港/首尔直连，也可直接回车跳过："
+        )
+        us_text = read_interactive_batch(us_required_hint, stdin, allow_empty=True)
+        hk_proxies = load_batch(hk_text, used)
+        seoul_proxies = load_batch(seoul_text, used)
         us_proxies = load_batch(us_text, used)
     else:
-        parser.error("provide --kr-file/--us-file (or --relay-file/--direct-file), or use --interactive")
+        parser.error(
+            "provide --hk-file / --kr-file / --us-file "
+            "(aliases: --seoul-file, --relay-file, --direct-file), or use --interactive"
+        )
 
     bundle = build_bundle(
-        kr_proxies,
+        hk_proxies,
+        seoul_proxies,
         us_proxies,
         relay_mode=args.relay_mode,
-        realm_host=args.realm_host,
-        realm_port_start=args.realm_port_start,
+        hk_realm_host=args.hk_realm_host,
+        hk_realm_port_start=args.hk_realm_port_start,
+        kr_realm_host=args.kr_realm_host,
+        kr_realm_port_start=args.kr_realm_port_start,
     )
     template = Path(args.shadowrocket_template).read_text(encoding="utf-8")
     written = write_outputs(bundle, args.output_dir, template)
