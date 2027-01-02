@@ -5,6 +5,7 @@ Shadowrocket rule sets in `../shadowrocket/`.
 
 ## Files
 
+- `rules/google-cloud-code.yaml`: Antigravity / Cloud Code API domains routed through `PROXY`.
 - `rules/ai-proxy.yaml`: AI and developer services routed through `PROXY`.
 - `rules/social-media.yaml`: foreign social media routed through `PROXY`.
 - `rules/remote-cn-direct.yaml`: mainland remote-access services routed through `DIRECT`.
